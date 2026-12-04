@@ -79,6 +79,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .dlg input[type=text],.dlg input[type=url]{width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg)}
 .dlg .row{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .dlg hr{border:0;border-top:1px solid var(--line);margin:18px 0 4px}
+.tprev{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:var(--surface2);margin-bottom:14px}
+.dlg .stack{display:flex;flex-direction:column;gap:8px}
 .note{font-size:12.5px;color:var(--muted);margin:8px 0 0}
 
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;display:none;align-items:center;gap:12px;max-width:92vw;box-shadow:0 6px 24px rgba(0,0,0,.3)}
@@ -130,6 +132,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
           </select>
           <label><input type="checkbox" id="autoNext"> 終わったら次の動画へ</label>
           <button class="btn" id="renameBtn">名前を変更</button>
+          <button class="btn" id="thumbBtn">サムネイルを変更</button>
           <button class="btn danger" id="deleteBtn">削除</button>
         </div>
         <p class="keys">ショートカット: スペース/K 再生・停止　←/→ 5秒　J/L 10秒　↑/↓ 音量　M ミュート　F 全画面</p>
@@ -157,6 +160,21 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
       <button class="btn" id="closeDlg">閉じる</button>
       <button class="btn primary" id="addUrlBtn">URLを追加</button>
     </div>
+  </div>
+</dialog>
+
+<dialog id="thumbDlg">
+  <div class="dlg">
+    <h2>サムネイルを変更</h2>
+    <img class="tprev" id="thumbPreview" alt="現在のサムネイル">
+    <div class="stack">
+      <button class="btn primary" id="thumbFrameBtn">今の画面をサムネイルにする</button>
+      <button class="btn" id="thumbImgBtn">画像ファイルを選ぶ</button>
+      <button class="btn" id="thumbResetBtn">最初のサムネイルに戻す</button>
+    </div>
+    <input type="file" id="thumbFile" accept="image/*" class="hidden">
+    <p class="note">「今の画面」は、動画を使いたい場面で一時停止してから押してください。</p>
+    <div class="row"><button class="btn" id="closeThumb">閉じる</button></div>
   </div>
 </dialog>
 
@@ -491,6 +509,69 @@ $('deleteBtn').onclick = async () => {
   await dbDel(id); lsDel('vpos:' + id);
   videos = videos.filter(v => v.id !== id);
   goHome();
+};
+
+/* サムネイル変更 */
+function refreshThumbPreview() {
+  const img = $('thumbPreview');
+  if (current && current.thumb) { img.src = current.thumb; img.classList.remove('hidden'); }
+  else { img.removeAttribute('src'); img.classList.add('hidden'); }
+}
+async function applyThumb(dataUrl) {
+  if (!current) return;
+  if (current.thumbAuto === undefined) current.thumbAuto = current.thumb || null;  // 元のサムネイルを退避
+  current.thumb = dataUrl;
+  await dbPut(current);
+  renderSide(); refreshThumbPreview();
+  toast('サムネイルを変更しました。');
+}
+function imageToThumb(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = 480; c.height = 270;
+      const g = c.getContext('2d');
+      const k = Math.max(480 / img.naturalWidth, 270 / img.naturalHeight);
+      const w = img.naturalWidth * k, h = img.naturalHeight * k;
+      g.drawImage(img, (480 - w) / 2, (270 - h) / 2, w, h);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('画像を読み込めませんでした')); };
+    img.src = url;
+  });
+}
+$('thumbBtn').onclick = () => { if (!current) return; refreshThumbPreview(); $('thumbDlg').showModal(); };
+$('closeThumb').onclick = () => $('thumbDlg').close();
+$('thumbFrameBtn').onclick = async () => {
+  if (!current || !player.videoWidth) { toast('動画の読み込み後にもう一度お試しください。'); return; }
+  try {
+    const c = document.createElement('canvas'); c.width = 480; c.height = 270;
+    const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, 480, 270);
+    const k = Math.min(480 / player.videoWidth, 270 / player.videoHeight);
+    const w = player.videoWidth * k, h = player.videoHeight * k;
+    g.drawImage(player, (480 - w) / 2, (270 - h) / 2, w, h);
+    await applyThumb(c.toDataURL('image/jpeg', 0.85));
+  } catch (e) {
+    toast('この動画の画面は取り込めませんでした。画像ファイルを選んでください。');
+  }
+};
+$('thumbImgBtn').onclick = () => $('thumbFile').click();
+$('thumbFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try { await applyThumb(await imageToThumb(f)); }
+  catch (err) { toast(err.message); }
+};
+$('thumbResetBtn').onclick = async () => {
+  if (!current) return;
+  if (current.thumbAuto === undefined) { toast('すでに最初のサムネイルです。'); return; }
+  current.thumb = current.thumbAuto; delete current.thumbAuto;
+  await dbPut(current);
+  renderSide(); refreshThumbPreview();
+  toast('最初のサムネイルに戻しました。');
 };
 
 /* 追加ダイアログ */
